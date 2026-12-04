@@ -1,17 +1,13 @@
+import time
 from datetime import datetime
 
-from fastapi import FastAPI, Path, Query, Body, HTTPException
+from fastapi import FastAPI, Path, Query, Body, HTTPException, Depends, BackgroundTasks
 from pydantic import BaseModel, Field
 from sqlalchemy import select, or_
 
-from connection import SessionFactory
+from connection import get_session
 from model import Post
 
-
-posts = [
-    {"id": 1, "title": "첫 번째 게시물", "content": "안녕하세요."},
-    {"id": 2, "title": "두 번째 게시물", "content": "잘 부탁드립니다."},
-]
 
 # 게시물 응답 데이터 형식
 class PostResponse(BaseModel):
@@ -22,18 +18,18 @@ class PostResponse(BaseModel):
 
 app = FastAPI(title="My Blog")
 
-
 @app.get(
     "/posts",
     summary="전체 게시물 조회 API",
     response_model=list[PostResponse],
 )
-def get_posts_handler():
-    with SessionFactory() as session:
-        stmt = select(Post)
-        result = session.execute(stmt)
-        posts = result.scalars().all()
-        return posts
+def get_posts_handler(
+    session = Depends(get_session),
+):
+    stmt = select(Post)
+    result = session.execute(stmt)
+    posts = result.scalars().all()
+    return posts
 
 @app.get(
     "/posts/search",
@@ -42,17 +38,17 @@ def get_posts_handler():
 )
 def search_post_handler(
     q: str = Query(min_length=2),
+    session = Depends(get_session),
 ):
-    with SessionFactory() as session:
-        stmt = select(Post).where(
-            or_(
-                Post.title.contains(q),
-                Post.content.contains(q),
-            )
+    stmt = select(Post).where(
+        or_(
+            Post.title.contains(q),
+            Post.content.contains(q),
         )
-        result = session.execute(stmt)
-        posts = result.scalars().all()
-        return posts
+    )
+    result = session.execute(stmt)
+    posts = result.scalars().all()
+    return posts
 
 @app.get(
     "/posts/{post_id}",
@@ -61,22 +57,27 @@ def search_post_handler(
 )
 def get_post_handler(
     post_id: int = Path(ge=1),
+    session = Depends(get_session),
 ):
-    with SessionFactory() as session:
-        stmt = select(Post).where(Post.id == post_id)
-        result = session.execute(stmt)
-        post: Post | None = result.scalar()
-        if post is None:
-            raise HTTPException(
-                status_code=404, 
-                detail="존재하지 않는 게시물입니다."
-            )
-        return post
+    stmt = select(Post).where(Post.id == post_id)
+    result = session.execute(stmt)
+    post: Post | None = result.scalar()
+    if post is None:
+        raise HTTPException(
+            status_code=404, 
+            detail="존재하지 않는 게시물입니다."
+        )
+    return post
 
 # 게시물 생성 데이터 형식
 class CreatePostRequest(BaseModel):
     title: str = Field(examples=["Python"])
     content: str = Field(examples=["Python 배우기"])
+
+def send_email(email_list):
+    for email in email_list:
+        time.sleep(3)
+        print(f"{email}에게 새로운 이메일이 전송되었습니다.")
 
 @app.post(
     "/posts",
@@ -85,13 +86,18 @@ class CreatePostRequest(BaseModel):
     status_code=201,
 )
 def create_new_post_handler(
-    body: CreatePostRequest
+    body: CreatePostRequest,
+    background_tasks: BackgroundTasks,
+    session = Depends(get_session),
 ):
-    with SessionFactory() as session:
-        new_post = Post(title=body.title, content=body.content)
-        session.add(new_post)
-        session.commit()
-        return new_post
+    new_post = Post(title=body.title, content=body.content)
+    session.add(new_post)
+    session.commit()
+
+    background_tasks.add_task(
+        send_email, ["alex@e.com", "bob@e.com", "chris@e.com"]
+    )
+    return new_post
 
 class UpdatePostRequest(BaseModel):
     title: str | None = None
@@ -105,22 +111,25 @@ class UpdatePostRequest(BaseModel):
 def update_post_handler(
     post_id: int = Path(ge=1),
     body: UpdatePostRequest = Body(),
+    session = Depends(get_session),
 ):
-    # 1. 수정할 게시물 찾기
-    for post in posts:
-        if post["id"] == post_id:     
-            # 2. 데이터 수정 
-            if body.title is not None:
-                post["title"] = body.title
-            if body.content is not None:
-                post["content"] = body.content
-            return post
+    stmt = select(Post).where(Post.id == post_id)
+    result = session.execute(stmt)
+    post = result.scalar()
+    if post is None:
+        raise HTTPException(
+            status_code=404, 
+            detail="존재하지 않는 게시물입니다."
+        )
 
-    # 3. 게시물이 존재하지 않으면 404
-    raise HTTPException(
-        status_code=404, 
-        detail="존재하지 않는 게시물입니다."
-    )
+    if body.title is not None:
+        post.title = body.title
+    if body.content is not None:
+        post.content = body.content
+
+    session.commit()
+    return post
+        
 
 @app.delete(
     "/posts/{post_id}",
@@ -130,14 +139,15 @@ def update_post_handler(
 )
 def delete_post_handler(
     post_id: int = Path(ge=1),
+    session = Depends(get_session),
 ):
-    for post in posts:
-        if post["id"] == post_id:
-            posts.remove(post)
-            return
-
-    # 존재하지 않으면 404
-    raise HTTPException(
-        status_code=404, 
-        detail="존재하지 않는 게시물입니다."
-    )
+    stmt = select(Post).where(Post.id == post_id)
+    result = session.execute(stmt)
+    post = result.scalar()
+    if post is None:
+        raise HTTPException(
+            status_code=404, 
+            detail="존재하지 않는 게시물입니다."
+        )
+    session.delete(post)
+    session.commit()

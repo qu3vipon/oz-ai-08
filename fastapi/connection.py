@@ -18,3 +18,8 @@ SessionFactory = sessionmaker(
     autocommit=False,
     expire_on_commit=False,
 )
+
+# 데이터베이스 세션 관리(생성/삭제) 함수
+def get_session():
+    with SessionFactory() as session:
+        yield session
