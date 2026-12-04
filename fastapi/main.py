@@ -1,5 +1,11 @@
+from datetime import datetime
+
 from fastapi import FastAPI, Path, Query, Body, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select, or_
+
+from connection import SessionFactory
+from model import Post
 
 
 posts = [
@@ -12,6 +18,7 @@ class PostResponse(BaseModel):
     id: int
     title: str
     content: str
+    created_at: datetime
 
 app = FastAPI(title="My Blog")
 
@@ -22,7 +29,11 @@ app = FastAPI(title="My Blog")
     response_model=list[PostResponse],
 )
 def get_posts_handler():
-    return posts
+    with SessionFactory() as session:
+        stmt = select(Post)
+        result = session.execute(stmt)
+        posts = result.scalars().all()
+        return posts
 
 @app.get(
     "/posts/search",
@@ -32,11 +43,16 @@ def get_posts_handler():
 def search_post_handler(
     q: str = Query(min_length=2),
 ):
-    results = []
-    for post in posts:
-        if q in post["title"] or q in post["content"]:
-            results.append(post)
-    return results
+    with SessionFactory() as session:
+        stmt = select(Post).where(
+            or_(
+                Post.title.contains(q),
+                Post.content.contains(q),
+            )
+        )
+        result = session.execute(stmt)
+        posts = result.scalars().all()
+        return posts
 
 @app.get(
     "/posts/{post_id}",
@@ -46,14 +62,16 @@ def search_post_handler(
 def get_post_handler(
     post_id: int = Path(ge=1),
 ):
-    for post in posts:
-        if post["id"] == post_id:
-            return post
-    
-    raise HTTPException(
-        status_code=404, 
-        detail="존재하지 않는 게시물입니다."
-    )
+    with SessionFactory() as session:
+        stmt = select(Post).where(Post.id == post_id)
+        result = session.execute(stmt)
+        post: Post | None = result.scalar()
+        if post is None:
+            raise HTTPException(
+                status_code=404, 
+                detail="존재하지 않는 게시물입니다."
+            )
+        return post
 
 # 게시물 생성 데이터 형식
 class CreatePostRequest(BaseModel):
@@ -69,14 +87,11 @@ class CreatePostRequest(BaseModel):
 def create_new_post_handler(
     body: CreatePostRequest
 ):
-    new_post = {
-        "id": len(posts) + 1,
-        "title": body.title,
-        "content": body.content,
-        "memo": "API 응답 시에는 빠져야하는 데이터",
-    }
-    posts.append(new_post)
-    return new_post
+    with SessionFactory() as session:
+        new_post = Post(title=body.title, content=body.content)
+        session.add(new_post)
+        session.commit()
+        return new_post
 
 class UpdatePostRequest(BaseModel):
     title: str | None = None
