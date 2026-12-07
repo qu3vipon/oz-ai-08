@@ -1,3 +1,6 @@
+import anyio
+from contextlib import asynccontextmanager
+
 import time
 from datetime import datetime
 
@@ -16,7 +19,15 @@ class PostResponse(BaseModel):
     content: str
     created_at: datetime
 
-app = FastAPI(title="My Blog")
+@asynccontextmanager
+async def lifespan(_):
+    # 서버가 시작하자마자 해야될 작업
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    limiter.total_tokens = 200
+    yield
+    # 서버가 종료되기 직전에 해야될 작업
+
+app = FastAPI(title="My Blog", lifespan=lifespan)
 
 @app.get(
     "/posts",
